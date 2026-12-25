@@ -4,8 +4,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * A handle to a scheduled operation that can be cancelled.
@@ -59,6 +57,7 @@ class CoroutineScheduler(private val scope: CoroutineScope) : Scheduler {
 
 /**
  * Debounces calls so that only the last invocation within a [delayMs] window executes.
+ * It is safe to call from multiple threads.
  *
  * @param delayMs the debounce window in milliseconds.
  * @param scope the [CoroutineScope] for launching the debounced action.
@@ -67,26 +66,38 @@ class Debouncer(
     private val delayMs: Long,
     private val scope: CoroutineScope,
 ) {
-    @Volatile private var job: Job? = null
+    private var job: Job? = null
 
     /**
      * Schedules [action] to run after [delayMs], cancelling any previously scheduled action.
      */
     fun debounce(action: suspend () -> Unit) {
-        job?.cancel()
-        job =
-            scope.launch {
-                delay(delayMs)
-                action()
-            }
+        synchronized(this) {
+            job?.cancel()
+            job =
+                scope.launch {
+                    delay(delayMs)
+                    action()
+                }
+        }
+    }
+
+    /** Cancels the pending action, if any. */
+    fun cancel() {
+        synchronized(this) {
+            job?.cancel()
+            job = null
+        }
     }
 }
 
 /**
- * Throttles calls so that at most one invocation runs per [intervalMs] window.
+ * Leading-edge throttle: a call runs its action at once, and further calls within
+ * [intervalMs] of it are dropped. Dropped calls are never queued or run later.
+ * It is safe to call from multiple threads.
  *
- * @param intervalMs the minimum interval between executions in milliseconds.
- * @param scope the [CoroutineScope] for launching throttled actions.
+ * @param intervalMs the minimum interval between accepted calls in milliseconds.
+ * @param scope the [CoroutineScope] for launching accepted actions.
  * @param clock a function that returns the current time in milliseconds since the Unix epoch.
  *   Defaults to [System.currentTimeMillis]. Inject a fake clock in tests to achieve
  *   deterministic time-based assertions without real wall-clock delays.
@@ -96,21 +107,19 @@ class Throttler(
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutex = Mutex()
-    private var lastExecutionTime = 0L
+    private var lastAccepted: Long? = null
 
     /**
-     * Executes [action] only if at least [intervalMs] has elapsed since the last execution.
+     * Runs [action] unless the previous accepted call was less than [intervalMs] ago.
+     * The interval is measured from when calls are made, not from when actions finish.
      */
     fun throttle(action: suspend () -> Unit) {
-        scope.launch {
-            mutex.withLock {
-                val now = clock()
-                if (now - lastExecutionTime >= intervalMs) {
-                    lastExecutionTime = now
-                    action()
-                }
-            }
+        synchronized(this) {
+            val now = clock()
+            val last = lastAccepted
+            if (last != null && now - last < intervalMs) return
+            lastAccepted = now
         }
+        scope.launch { action() }
     }
 }

@@ -1,7 +1,10 @@
 package com.syzygyhub.core.scheduling
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -85,13 +88,11 @@ class SchedulerTest {
         }
 
     @Test
-    fun `debouncer cancel prevents action from firing`() =
+    fun `a new debounce call replaces the pending action`() =
         runTest {
             val debouncer = Debouncer(100, this)
             var fired = false
             debouncer.debounce { fired = true }
-            // Replace the pending action with a no-op — that cancels the first job,
-            // which is how Debouncer cancellation works (each debounce() cancels the previous job).
             debouncer.debounce { /* no-op replacement */ }
             advanceTimeBy(200)
             assertEquals(false, fired)
@@ -114,5 +115,38 @@ class SchedulerTest {
             throttler.throttle { count++ }
             advanceTimeBy(1)
             assertEquals(1, count)
+        }
+
+    @Test
+    fun `throttler drops calls made during a slow action and never runs them later`() =
+        runTest {
+            var now = 0L
+            val throttler = Throttler(100, this, clock = { now })
+            var count = 0
+            throttler.throttle {
+                count++
+                delay(1_000)
+            }
+            throttler.throttle { count += 10 }
+            runCurrent()
+            assertEquals(1, count)
+            now = 100
+            throttler.throttle { count += 100 }
+            runCurrent()
+            assertEquals(101, count, "a call after the interval runs although the first action is still busy")
+            advanceUntilIdle()
+            assertEquals(101, count)
+        }
+
+    @Test
+    fun `debouncer cancel drops the pending action`() =
+        runTest {
+            val debouncer = Debouncer(100, this)
+            var fired = false
+            debouncer.debounce { fired = true }
+            debouncer.cancel()
+            debouncer.cancel()
+            advanceUntilIdle()
+            assertEquals(false, fired)
         }
 }

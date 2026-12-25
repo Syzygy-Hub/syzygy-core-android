@@ -1,184 +1,273 @@
 package com.syzygyhub.core.di
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.coroutineContext
 import kotlin.reflect.KClass
 
 /**
  * Lifetime scope for a registered dependency.
  */
 enum class Lifetime {
-    /** A single shared instance created on first resolution. */
+    /** One instance, created with the container that registered the factory. */
     SINGLETON,
 
-    /** A new instance created on every resolution call. */
+    /** A new instance on every resolution call. */
     TRANSIENT,
 
-    /** A single instance per child container scope; acts like singleton within a scope. */
+    /** One instance per container that resolves it: a parent and each child get their own. */
     SCOPED,
 }
 
 /**
- * Thread-safe dependency injection container with support for singleton, transient,
- * and scoped lifetimes. Detects circular dependencies at resolution time.
+ * Dependency injection container with singleton, transient and scoped lifetimes.
+ * It is safe to use from multiple threads and coroutines.
+ *
+ * Concurrent resolutions of the same singleton or scoped type share one creation. Circular
+ * dependencies are detected per resolution chain, which travels in the coroutine context and
+ * therefore survives dispatcher changes. A factory that leaves the chain, for example through
+ * `runBlocking` or a coroutine launched in an unrelated scope, is not covered.
  *
  * @param parent optional parent container for hierarchical resolution.
  */
 class Container(private val parent: Container? = null) {
-    private data class Registration<T : Any>(
+    private class Registration<T : Any>(
         val lifetime: Lifetime,
         val factory: suspend (Container) -> T,
     )
 
-    // Defect 1 fix: ConcurrentHashMap for lock-free, thread-safe registration access.
+    private val lock = Any()
     private val registrations = ConcurrentHashMap<KClass<*>, Registration<*>>()
 
-    // Defect 3 fix: Store CompletableDeferred sentinels so that exactly one thread
-    // wins the putIfAbsent race and calls the factory; all other threads await the result.
-    private val singletonInstances = ConcurrentHashMap<KClass<*>, CompletableDeferred<Any>>()
-    private val scopedInstances = ConcurrentHashMap<KClass<*>, CompletableDeferred<Any>>()
-
-    // Defect 4 fix: ThreadLocal so each thread tracks its own in-progress resolution
-    // stack, eliminating false-positive cycle detection across concurrent threads.
-    private val inProgress: ThreadLocal<MutableSet<KClass<*>>> =
-        ThreadLocal.withInitial { mutableSetOf() }
+    /** Singletons this container registered and scoped instances it resolved. */
+    private val instances = HashMap<KClass<*>, Entry>()
 
     /**
-     * Registers a factory for the given [type] with the specified [lifetime].
+     * Registers a factory for [type] with the given [lifetime]. Registering a type again
+     * replaces the factory and drops the cached instance.
      *
-     * @param type the KClass to register.
-     * @param lifetime the scope of the created instance.
-     * @param factory suspending factory that receives this container for nested resolution.
+     * The [factory] receives the registering container for singletons, and the resolving
+     * container for scoped and transient instances.
      */
     fun <T : Any> register(
         type: KClass<T>,
         lifetime: Lifetime,
         factory: suspend (Container) -> T,
     ) {
-        registrations[type] = Registration(lifetime, factory)
+        synchronized(lock) {
+            registrations[type] = Registration(lifetime, factory)
+            instances.remove(type)
+        }
     }
 
     /**
-     * Resolves an instance of [type]. Throws [IllegalStateException] if the type
-     * is not registered or a circular dependency is detected.
+     * Resolves an instance of [type].
+     *
+     * @throws IllegalStateException if the type is not registered or a circular dependency
+     * is detected.
      */
     @Suppress("UNCHECKED_CAST")
     suspend fun <T : Any> resolve(type: KClass<T>): T {
-        val registration =
-            registrations[type] as? Registration<T>
-                ?: return parent?.resolve(type)
-                    ?: throw IllegalStateException("No registration found for ${type.simpleName}")
-
-        return when (registration.lifetime) {
-            Lifetime.SINGLETON -> resolveDeferred(type, registration, singletonInstances)
-            Lifetime.TRANSIENT -> createWithGuard(type, registration)
-            Lifetime.SCOPED -> resolveDeferred(type, registration, scopedInstances)
+        var owner: Container? = this
+        var registration: Registration<*>? = null
+        while (owner != null) {
+            registration = owner.registrations[type]
+            if (registration != null) break
+            owner = owner.parent
+        }
+        if (owner == null || registration == null) {
+            throw IllegalStateException("No registration found for ${type.simpleName}")
+        }
+        val typed = registration as Registration<T>
+        return when (typed.lifetime) {
+            Lifetime.SINGLETON -> owner.resolveShared(type, typed)
+            Lifetime.SCOPED -> resolveShared(type, typed)
+            Lifetime.TRANSIENT -> create(type, typed, null)
         }
     }
 
-    /**
-     * Resolves a singleton or scoped instance using a [CompletableDeferred] sentinel.
-     *
-     * [ConcurrentHashMap.putIfAbsent] is atomic: exactly one thread wins and calls the
-     * factory. Every other concurrent caller receives the same [CompletableDeferred] and
-     * suspends on [CompletableDeferred.await] until the winner completes it.
-     *
-     * Cycle detection happens here, before inserting the sentinel, so that a re-entrant
-     * call from inside the factory hits the ThreadLocal check rather than deadlocking on
-     * its own [CompletableDeferred].
-     */
+    /** Returns the instance cached in this container, creating it if needed. */
     @Suppress("UNCHECKED_CAST")
-    private suspend fun <T : Any> resolveDeferred(
+    private suspend fun <T : Any> resolveShared(
         type: KClass<T>,
         registration: Registration<T>,
-        cache: ConcurrentHashMap<KClass<*>, CompletableDeferred<Any>>,
     ): T {
-        // Defect 4 fix: check the per-thread in-progress set BEFORE the sentinel lookup.
-        // A recursive call from inside the factory will see the type still in the stack
-        // and throw immediately, rather than blocking on the sentinel it would otherwise
-        // never see completed (deadlock).
-        val stack = inProgress.get()
-        if (!stack.add(type)) {
-            throw IllegalStateException("Circular dependency detected for ${type.simpleName}")
-        }
-        try {
-            // Fast path: already computed.
-            val existing = cache[type]
-            if (existing != null) return existing.await() as T
+        while (true) {
+            var isCreator = false
+            val entry =
+                synchronized(lock) {
+                    instances[type]?.takeIf { it.registration === registration }
+                        ?: Entry(registration).also {
+                            instances[type] = it
+                            isCreator = true
+                        }
+                }
+            if (isCreator) return createShared(type, registration, entry)
 
-            val sentinel = CompletableDeferred<Any>()
-            val raced = cache.putIfAbsent(type, sentinel)
-            if (raced != null) {
-                // Lost the race; await the winner's result.
-                return raced.await() as T
+            when (val outcome = await(type, entry)) {
+                is Outcome.Success -> return outcome.value as T
+                is Outcome.Failure -> throw outcome.error
+                // The creator was cancelled: try again, possibly as the new creator.
+                Outcome.Abandoned -> coroutineContext.ensureActive()
             }
-            // Won the race; create the instance and complete the sentinel.
-            return try {
-                val instance = registration.factory(this)
-                sentinel.complete(instance)
-                instance
-            } catch (e: Exception) {
-                sentinel.completeExceptionally(e)
-                cache.remove(type, sentinel)
-                throw e
-            }
-        } finally {
-            stack.remove(type)
         }
     }
 
-    private suspend fun <T : Any> createWithGuard(
+    private suspend fun <T : Any> createShared(
         type: KClass<T>,
         registration: Registration<T>,
+        entry: Entry,
     ): T {
-        // Defect 4 fix: use the thread-local stack so concurrent threads resolving the
-        // same type do not cross-contaminate each other's in-progress tracking.
-        val stack = inProgress.get()
-        if (!stack.add(type)) {
-            throw IllegalStateException("Circular dependency detected for ${type.simpleName}")
-        }
         try {
-            return registration.factory(this)
-        } finally {
-            stack.remove(type)
+            val instance = create(type, registration, entry)
+            entry.result.complete(Outcome.Success(instance))
+            return instance
+        } catch (error: Throwable) {
+            synchronized(lock) {
+                if (instances[type] === entry) instances.remove(type)
+            }
+            // A cancellation belongs to the creator alone and must not reach the waiters.
+            val cancelled = error is CancellationException
+            entry.result.complete(if (cancelled) Outcome.Abandoned else Outcome.Failure(error))
+            throw error
         }
+    }
+
+    /** Runs the factory with this type added to the resolution chain. */
+    private suspend fun <T : Any> create(
+        type: KClass<T>,
+        registration: Registration<T>,
+        entry: Entry?,
+    ): T {
+        val frames = activeFrames()
+        if (frames.any { it.container === this && it.type == type }) throw circular(frames, type)
+        val frame = Frame(this, type, entry)
+        try {
+            return withContext(ResolutionChain(frames + frame)) { registration.factory(this@Container) }
+        } finally {
+            frame.active = false
+        }
+    }
+
+    /** The creations that are still running above the current coroutine. */
+    private suspend fun activeFrames(): List<Frame> =
+        coroutineContext[ResolutionChain]?.frames?.filter { it.active }.orEmpty()
+
+    private suspend fun await(
+        type: KClass<*>,
+        entry: Entry,
+    ): Outcome {
+        if (entry.result.isCompleted) return entry.result.await()
+        val frames = activeFrames()
+        val held = frames.mapNotNull { it.entry }
+        if (!WaitGraph.add(held, entry)) throw circular(frames, type)
+        try {
+            return entry.result.await()
+        } finally {
+            WaitGraph.remove(held, entry)
+        }
+    }
+
+    private fun circular(
+        frames: List<Frame>,
+        type: KClass<*>,
+    ): IllegalStateException {
+        val path = (frames.map { it.type } + type).joinToString(" -> ") { it.simpleName.toString() }
+        return IllegalStateException("Circular dependency detected for ${type.simpleName}: $path")
     }
 
     /**
-     * Clears all registrations, singleton caches, scoped caches, and the circular-dependency
-     * tracking set, returning the container to a clean state.
-     *
-     * Defect 2 fix: all clears run inside a [synchronized] block so no reader can observe a
-     * partially reset container (e.g. registrations gone but singleton cache still populated).
-     *
-     * After calling this method any subsequent [resolve] call will throw [IllegalStateException]
-     * unless new registrations are added.
+     * Removes all registrations and cached instances of this container. Parent and child
+     * containers keep their own. Instances already handed out are not affected.
      */
     fun resetRegistrations() {
-        synchronized(this) {
+        synchronized(lock) {
             registrations.clear()
-            singletonInstances.clear()
-            scopedInstances.clear()
-            inProgress.remove()
+            instances.clear()
         }
     }
 
+    /** Drops this container's instances and registrations. Call it when the scope ends. */
+    fun dispose() {
+        resetRegistrations()
+    }
+
     /**
-     * Creates a child container that inherits registrations from this container
-     * but maintains its own scoped instance cache.
-     *
-     * **Scoped-through-parent behaviour**: if a [Lifetime.SCOPED] type is registered
-     * *only* in the parent (not overridden in the child), resolution from the child
-     * delegates entirely to the parent via [resolve], and the parent's scoped cache
-     * is used.  Both children will therefore receive the *same* instance for that type.
-     * To give each child scope its own independent instance, register the factory
-     * directly on each child container.
+     * Creates a child container. It inherits this container's registrations, can override
+     * them, and keeps its own [Lifetime.SCOPED] instances.
      */
     fun createChildContainer(): Container = Container(parent = this)
+
+    private sealed class Outcome {
+        class Success(val value: Any) : Outcome()
+
+        class Failure(val error: Throwable) : Outcome()
+
+        data object Abandoned : Outcome()
+    }
+
+    private class Entry(val registration: Registration<*>) {
+        val result = CompletableDeferred<Outcome>()
+    }
+
+    private class Frame(
+        val container: Container,
+        val type: KClass<*>,
+        val entry: Entry?,
+    ) {
+        @Volatile var active = true
+    }
+
+    private class ResolutionChain(val frames: List<Frame>) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ResolutionChain>
+    }
+
+    /**
+     * Tracks which unfinished creations wait for which others, so that two chains entering
+     * a cycle from both ends fail instead of waiting for each other forever.
+     */
+    private object WaitGraph {
+        private val edges = HashMap<Entry, MutableList<Entry>>()
+
+        /** Records that [held] wait for [target]; returns false if that would be a cycle. */
+        @Synchronized
+        fun add(
+            held: List<Entry>,
+            target: Entry,
+        ): Boolean {
+            if (held.isEmpty()) return true
+            val pending = ArrayDeque(listOf(target))
+            val seen = HashSet<Entry>()
+            while (pending.isNotEmpty()) {
+                val next = pending.removeLast()
+                if (next in held) return false
+                if (seen.add(next)) edges[next]?.let { pending.addAll(it) }
+            }
+            held.forEach { edges.getOrPut(it) { mutableListOf() }.add(target) }
+            return true
+        }
+
+        @Synchronized
+        fun remove(
+            held: List<Entry>,
+            target: Entry,
+        ) {
+            held.forEach { entry ->
+                val targets = edges[entry] ?: return@forEach
+                targets.remove(target)
+                if (targets.isEmpty()) edges.remove(entry)
+            }
+        }
+    }
 }
 
 /**
- * Registers a factory using reified type parameter.
+ * Registers a factory using a reified type parameter.
  */
 inline fun <reified T : Any> Container.register(
     lifetime: Lifetime,
@@ -188,6 +277,6 @@ inline fun <reified T : Any> Container.register(
 }
 
 /**
- * Resolves an instance using reified type parameter.
+ * Resolves an instance using a reified type parameter.
  */
 suspend inline fun <reified T : Any> Container.resolve(): T = resolve(T::class)

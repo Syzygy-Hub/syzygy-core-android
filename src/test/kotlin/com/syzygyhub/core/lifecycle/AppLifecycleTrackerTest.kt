@@ -1,5 +1,6 @@
 package com.syzygyhub.core.lifecycle
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -55,10 +56,9 @@ class AppLifecycleTrackerTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `fromProcessLifecycle creates a tracker in ACTIVE state`() {
-        val tracker = AppLifecycleTracker.fromProcessLifecycle()
-        assertNotNull(tracker)
-        assertEquals(AppLifecycleState.ACTIVE, tracker.currentState)
+    fun `starts from the given initial state`() {
+        val tracker = AppLifecycleTracker(AppLifecycleState.BACKGROUND)
+        assertEquals(AppLifecycleState.BACKGROUND, tracker.currentState)
     }
 
     @Test
@@ -86,5 +86,22 @@ class AppLifecycleTrackerTest {
         )
         tracker.transition(AppLifecycleState.ACTIVE)
         assertEquals(0, callCount)
+    }
+
+    @Test
+    fun `concurrent transitions to one state notify once`() {
+        val tracker = AppLifecycleTracker()
+        val calls = AtomicInteger()
+        tracker.addObserver(
+            object : AppLifecycleObserver {
+                override fun onLifecycleChange(state: AppLifecycleState) {
+                    calls.incrementAndGet()
+                }
+            },
+        )
+        val threads = (1..8).map { Thread { tracker.transition(AppLifecycleState.BACKGROUND) } }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals(1, calls.get())
     }
 }

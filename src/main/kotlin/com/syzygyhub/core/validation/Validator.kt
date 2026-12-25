@@ -17,7 +17,7 @@ import com.syzygyhub.foundation.primitives.validation.ValidationRule
  * This will be revisited when Foundation's ValidationRule contract is finalised.
  */
 
-/** Validates that a nullable string is not null or blank. */
+/** Validates that a nullable string is not null and not empty after trimming whitespace. */
 class RequiredValidator : ValidationRule<String?> {
     override fun validate(value: String?): ValidationResult =
         if (value.isNullOrBlank()) {
@@ -27,74 +27,95 @@ class RequiredValidator : ValidationRule<String?> {
         }
 }
 
-/** Validates that a string has at least [minLength] characters. */
+/** Validates that a string has at least [minLength] Unicode code points. */
 class MinLengthValidator(val minLength: Int) : ValidationRule<String> {
     override fun validate(value: String): ValidationResult =
-        if (value.length < minLength) {
+        if (value.codePointLength < minLength) {
             ValidationResult.Invalid(listOf("Must be at least $minLength characters"))
         } else {
             ValidationResult.Valid
         }
 }
 
-/** Validates that a string has at most [maxLength] characters. */
+/** Validates that a string has at most [maxLength] Unicode code points. */
 class MaxLengthValidator(val maxLength: Int) : ValidationRule<String> {
     override fun validate(value: String): ValidationResult =
-        if (value.length > maxLength) {
+        if (value.codePointLength > maxLength) {
             ValidationResult.Invalid(listOf("Must be at most $maxLength characters"))
         } else {
             ValidationResult.Valid
         }
 }
 
+private val String.codePointLength: Int get() = codePointCount(0, length)
+
 /**
- * Validates that a string looks like an email address.
+ * Validates that a string looks like an email address: something, `@`, then a domain with a
+ * dot inside it, without whitespace or a second `@`, and at most 254 code points long.
+ * This is a plausibility check, not RFC 5321 validation.
  *
- * Uses a well-formed heuristic pattern. Not RFC 5321 compliant by default.
- * Accepts most real-world email addresses.
- *
- * When [strict] is `true`, the following RFC 5321 constraints are additionally enforced:
- * - Local part (before `@`) must not exceed 64 characters.
- * - Total address length must not exceed 255 characters.
- * - No consecutive dots anywhere in the address.
- * - Local part must not start or end with a dot.
+ * When [strict] is `true`, these are also enforced:
+ * - The local part (before `@`) has at most 64 code points.
+ * - There are no consecutive dots.
+ * - The local part does not start or end with a dot.
  */
 class EmailValidator(val strict: Boolean = false) : ValidationRule<String> {
-    private val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
-
     override fun validate(value: String): ValidationResult {
-        if (!emailRegex.matches(value)) {
-            return ValidationResult.Invalid(listOf("Invalid email address"))
-        }
+        if (!looksLikeEmail(value)) return invalid("Invalid email address")
         if (strict) {
-            val atIndex = value.indexOf('@')
-            val localPart = value.substring(0, atIndex)
-
-            if (localPart.length > 64) {
-                return ValidationResult.Invalid(listOf("Local part exceeds 64 characters"))
-            }
-            if (value.length > 255) {
-                return ValidationResult.Invalid(listOf("Email address exceeds 255 characters"))
-            }
-            if (value.contains("..")) {
-                return ValidationResult.Invalid(listOf("Email address must not contain consecutive dots"))
-            }
+            val localPart = value.substringBefore('@')
+            if (localPart.codePointLength > 64) return invalid("Local part exceeds 64 characters")
+            if (value.contains("..")) return invalid("Email address must not contain consecutive dots")
             if (localPart.startsWith('.') || localPart.endsWith('.')) {
-                return ValidationResult.Invalid(listOf("Local part must not start or end with a dot"))
+                return invalid("Local part must not start or end with a dot")
             }
         }
         return ValidationResult.Valid
     }
+
+    private fun invalid(message: String) = ValidationResult.Invalid(listOf(message))
+
+    // Written without a regex so that the running time stays linear.
+    private fun looksLikeEmail(value: String): Boolean {
+        if (value.codePointLength > 254 || value.any { it.isWhitespace() }) return false
+        val at = value.indexOf('@')
+        if (at < 1 || at != value.lastIndexOf('@')) return false
+        val domain = value.substring(at + 1)
+        val dot = domain.indexOf('.', startIndex = 1)
+        return dot >= 1 && dot < domain.lastIndex
+    }
 }
 
-/** Validates that a string matches the given [pattern]. */
-class RegexValidator(val pattern: Regex, val message: String) : ValidationRule<String> {
+/**
+ * Validates that the whole string matches a regular expression.
+ *
+ * A pattern that does not compile makes every value invalid. The pattern is run as written,
+ * so avoid nested quantifiers, which can take very long on some input.
+ */
+class RegexValidator private constructor(
+    private val regex: Regex?,
+    val pattern: String,
+    val message: String,
+) : ValidationRule<String> {
+    constructor(pattern: String, message: String) : this(compileOrNull(pattern), pattern, message)
+
+    constructor(pattern: Regex, message: String) : this(pattern, pattern.pattern, message)
+
     override fun validate(value: String): ValidationResult =
-        if (pattern.matches(value)) {
+        if (regex != null && regex.matches(value)) {
             ValidationResult.Valid
         } else {
             ValidationResult.Invalid(listOf(message))
         }
+
+    private companion object {
+        fun compileOrNull(pattern: String): Regex? =
+            try {
+                Regex(pattern)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+    }
 }
 
 /**

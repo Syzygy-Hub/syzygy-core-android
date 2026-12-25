@@ -1,11 +1,12 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.ktlint)
+    alias(libs.plugins.android.library) apply false
     id("maven-publish")
 }
 
 // Single canonical version source — bump only this value on each release.
-val syzygyVersion = "3.0.0"
+val syzygyVersion = "3.5.0"
 
 group = "com.github.Syzygy-Hub"
 version = syzygyVersion
@@ -68,6 +69,8 @@ publishing {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // The version test reads these files, so a change to them must re-run tests.
+    inputs.files("syzygy.yml", "build.gradle.kts")
 }
 
 // ---------------------------------------------------------------------------

@@ -1,11 +1,16 @@
 package com.syzygyhub.core.state
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class StateStoreTest {
     sealed class Action {
         data class Increment(val amount: Int) : Action()
@@ -75,4 +80,41 @@ class StateStoreTest {
             jobs.forEach { it.join() }
             assertEquals(coroutineCount, store.state.value)
         }
+
+    @Test
+    fun `select does not emit an unchanged value on the first dispatch`() =
+        runTest {
+            val store = StateStore(0, reducer)
+            val values = mutableListOf<Boolean>()
+            val job = launch(UnconfinedTestDispatcher(testScheduler)) { store.select { it > 10 }.toList(values) }
+            store.dispatch(Action.Increment(1))
+            assertEquals(listOf(false), values)
+            job.cancel()
+        }
+
+    @Test
+    fun `dispose completes observers on the latest value and ignores later actions`() =
+        runTest {
+            val store = StateStore(0, reducer)
+            val values = mutableListOf<Int>()
+            val job = launch { store.select { it }.toList(values) }
+            runCurrent()
+            store.dispatch(Action.Increment(1))
+            store.dispatch(Action.Increment(1))
+            store.dispose()
+            store.dispatch(Action.Increment(5))
+            job.join()
+            assertEquals(2, values.last())
+            assertEquals(2, store.state.value)
+            assertEquals(listOf(2), store.select { it }.toList())
+        }
+
+    @Test
+    fun `dispatches from many threads do not lose updates`() {
+        val store = StateStore(0, reducer)
+        val threads = (1..8).map { Thread { repeat(1_000) { store.dispatch(Action.Increment(1)) } } }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals(8_000, store.state.value)
+    }
 }

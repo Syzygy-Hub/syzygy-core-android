@@ -125,4 +125,48 @@ class ValidatorTest {
         assertTrue(result.messages.isNotEmpty())
         assertTrue(result.messages[0].contains("5"))
     }
+
+    @Test
+    fun `required trims before checking`() {
+        assertIs<ValidationResult.Invalid>(RequiredValidator().validate(" \t\n\u00A0"))
+    }
+
+    @Test
+    fun `email follows the shared rule`() {
+        val validator = EmailValidator()
+        listOf("a@b.c", "a+b@sub.example.co", "ü@exämple.de", "a@b..c").forEach {
+            assertIs<ValidationResult.Valid>(validator.validate(it), it)
+        }
+        listOf("a@b", "a@.c", "a@b.", "@b.c", "a@@b.c", "a b@c.de", "a@b.c\n", "a\u00A0@b.c").forEach {
+            assertIs<ValidationResult.Invalid>(validator.validate(it), it)
+        }
+    }
+
+    @Test
+    fun `email length limit is 254`() {
+        val validator = EmailValidator()
+        assertIs<ValidationResult.Valid>(validator.validate("a".repeat(248) + "@b.com"))
+        assertIs<ValidationResult.Invalid>(validator.validate("a".repeat(249) + "@b.com"))
+    }
+
+    @Test
+    fun `lengths count code points`() {
+        val twoEmoji = "\uD83D\uDE00\uD83D\uDE00"
+        assertIs<ValidationResult.Valid>(MaxLengthValidator(2).validate(twoEmoji))
+        assertIs<ValidationResult.Invalid>(MinLengthValidator(3).validate(twoEmoji))
+    }
+
+    @Test
+    fun `regex must match the whole value and is stateless`() {
+        val validator = RegexValidator("[0-9]+", "digits")
+        repeat(2) { assertIs<ValidationResult.Valid>(validator.validate("123")) }
+        assertIs<ValidationResult.Invalid>(validator.validate("123a"))
+    }
+
+    @Test
+    fun `an invalid regex pattern gives an invalid result`() {
+        val result = RegexValidator("([", "bad").validate("([")
+        assertIs<ValidationResult.Invalid>(result)
+        assertEquals(listOf("bad"), result.messages)
+    }
 }

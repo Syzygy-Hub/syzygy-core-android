@@ -2,6 +2,8 @@ package com.syzygyhub.core.featureflags
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class FeatureFlagProviderTest {
     private val darkMode = FeatureFlag("dark_mode", false, "Enable dark mode")
@@ -43,5 +45,21 @@ class FeatureFlagProviderTest {
     fun `provider interface contract`() {
         val provider: FeatureFlagProvider = InMemoryFeatureFlagProvider()
         assertEquals(false, provider.value(darkMode))
+    }
+
+    @Test
+    fun `a value of the wrong type is reported clearly`() {
+        val provider = InMemoryFeatureFlagProvider()
+        provider.setValue(FeatureFlag("max_retries", "many"), "lots")
+        val error = assertFailsWith<ClassCastException> { provider.value(maxRetries) }
+        assertEquals("Feature flag 'max_retries' expects Int but the stored value is String", error.message)
+    }
+
+    @Test
+    fun `nullable flags can be set to null`() {
+        val provider = InMemoryFeatureFlagProvider()
+        val flag = FeatureFlag<String?>("banner", "hello")
+        provider.setOverride(flag, null)
+        assertNull(provider.value(flag))
     }
 }
