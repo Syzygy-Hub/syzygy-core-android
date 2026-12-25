@@ -72,4 +72,4 @@ This repo is part of the **Syzygy** cross-platform mobile ecosystem. See the [ec
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+MIT © [Ayush Kumar Sethi](https://github.com/aks5686). See [LICENSE](LICENSE).
