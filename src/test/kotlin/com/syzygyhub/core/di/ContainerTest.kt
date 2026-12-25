@@ -108,24 +108,17 @@ class ContainerTest {
             }
         }
 
-    /**
-     * A scoped type registered only in the parent is resolved through the parent's
-     * scope: both children receive the same (parent-cached) instance.
-     */
     @Test
-    fun `scoped resolved through parent caches in parent scope`() =
+    fun `scoped registered in the parent gives each container its own instance`() =
         runTest {
             val parent = Container()
             parent.register<MutableList<*>>(Lifetime.SCOPED) { mutableListOf<String>() }
-
             val child1 = parent.createChildContainer()
             val child2 = parent.createChildContainer()
 
-            val fromChild1 = child1.resolve(MutableList::class)
-            val fromChild2 = child2.resolve(MutableList::class)
-
-            // Both children delegate to the parent, which caches in its own scope.
-            assertSame(fromChild1, fromChild2)
+            assertSame(child1.resolve(MutableList::class), child1.resolve(MutableList::class))
+            assertNotSame(child1.resolve(MutableList::class), child2.resolve(MutableList::class))
+            assertNotSame(parent.resolve(MutableList::class), child1.resolve(MutableList::class))
         }
 
     // -------------------------------------------------------------------------

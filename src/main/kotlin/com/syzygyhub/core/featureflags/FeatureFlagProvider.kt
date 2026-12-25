@@ -1,15 +1,33 @@
 package com.syzygyhub.core.featureflags
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.reflect.KClass
+import kotlin.reflect.typeOf
 
 /**
  * Defines a feature flag with a [key], a [defaultValue], and an optional [description].
+ *
+ * Create it with `FeatureFlag(key, defaultValue)`, which records [type] and [isNullable] so
+ * that reads can be checked. Declare `FeatureFlag<Any?>` to accept a value of any type.
  */
 data class FeatureFlag<T>(
     val key: String,
     val defaultValue: T,
+    val type: KClass<*>,
+    val isNullable: Boolean,
     val description: String = "",
 )
+
+/** Creates a [FeatureFlag] for values of type [T]. */
+@Suppress("ktlint:standard:function-naming") // factory named after its class
+inline fun <reified T> FeatureFlag(
+    key: String,
+    defaultValue: T,
+    description: String = "",
+): FeatureFlag<T> {
+    val declared = typeOf<T>()
+    return FeatureFlag(key, defaultValue, declared.classifier as KClass<*>, declared.isMarkedNullable, description)
+}
 
 /**
  * Provides read-only evaluation of feature flags.
@@ -22,10 +40,14 @@ interface FeatureFlagProvider {
 /**
  * In-memory feature flag provider that supports base values and overrides.
  * Overrides take precedence over base values, which take precedence over defaults.
+ * It is safe to use from multiple threads.
  */
 class InMemoryFeatureFlagProvider : FeatureFlagProvider {
-    private val values: MutableMap<String, Any?> = ConcurrentHashMap()
-    private val overrides: MutableMap<String, Any?> = ConcurrentHashMap()
+    /** Lets `null` be stored in a [ConcurrentHashMap]. */
+    private class Stored(val value: Any?)
+
+    private val values = ConcurrentHashMap<String, Stored>()
+    private val overrides = ConcurrentHashMap<String, Stored>()
 
     /**
      * Sets the base [value] for a [flag].
@@ -34,7 +56,7 @@ class InMemoryFeatureFlagProvider : FeatureFlagProvider {
         flag: FeatureFlag<T>,
         value: T,
     ) {
-        values[flag.key] = value
+        values[flag.key] = Stored(value)
     }
 
     /**
@@ -44,7 +66,7 @@ class InMemoryFeatureFlagProvider : FeatureFlagProvider {
         flag: FeatureFlag<T>,
         value: T,
     ) {
-        overrides[flag.key] = value
+        overrides[flag.key] = Stored(value)
     }
 
     /**
@@ -54,28 +76,19 @@ class InMemoryFeatureFlagProvider : FeatureFlagProvider {
         overrides.remove(flag.key)
     }
 
+    /**
+     * @throws ClassCastException if the stored value does not fit the flag's type.
+     */
     @Suppress("UNCHECKED_CAST")
     override fun <T> value(flag: FeatureFlag<T>): T {
-        if (flag.key in overrides) {
-            try {
-                return overrides[flag.key] as T
-            } catch (e: ClassCastException) {
-                throw ClassCastException(
-                    "Override value for flag '${flag.key}' cannot be cast to the expected type. " +
-                        "Ensure the stored type matches the FeatureFlag type parameter.",
-                )
-            }
+        val stored = overrides[flag.key] ?: values[flag.key] ?: return flag.defaultValue
+        val value = stored.value
+        val fits = if (value == null) flag.isNullable else flag.type.isInstance(value)
+        if (!fits) {
+            val expected = "${flag.type.simpleName}${if (flag.isNullable) "?" else ""}"
+            val actual = value?.let { it::class.simpleName } ?: "null"
+            throw ClassCastException("Feature flag '${flag.key}' expects $expected but the stored value is $actual")
         }
-        if (flag.key in values) {
-            try {
-                return values[flag.key] as T
-            } catch (e: ClassCastException) {
-                throw ClassCastException(
-                    "Base value for flag '${flag.key}' cannot be cast to the expected type. " +
-                        "Ensure the stored type matches the FeatureFlag type parameter.",
-                )
-            }
-        }
-        return flag.defaultValue
+        return value as T
     }
 }

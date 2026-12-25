@@ -1,65 +1,139 @@
 package com.syzygyhub.core.eventbus
 
+import com.syzygyhub.core.logging.ConsoleLogDestination
+import com.syzygyhub.foundation.contracts.logging.LogLevel
+import com.syzygyhub.foundation.primitives.time.SyzygyTimestamp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.reflect.KClass
 
 /**
- * A typed event bus that uses [kotlinx.coroutines.flow.SharedFlow] for
- * decoupled publish/subscribe communication.
+ * A handle to a subscription.
  *
- * Events are dispatched by type; subscribers receive only events matching
- * the requested class.
- *
- * **Buffer limit**: the internal [MutableSharedFlow] is configured with an
- * `extraBufferCapacity` of **64 events**. If the buffer is full when [publish]
- * is called (i.e. no subscriber is actively consuming), [tryEmit] returns false
- * and the event is dropped. A warning is printed to stderr in this case.
- * Subscribers should consume events promptly to avoid buffer exhaustion.
+ * @param onCancel run once, on the first call to [cancel].
  */
-class EventBus {
-    private val events = MutableSharedFlow<Any>(extraBufferCapacity = 64)
+class SubscriptionToken(private val onCancel: () -> Unit) {
+    private val cancelled = AtomicBoolean(false)
 
-    /**
-     * Publishes an [event] to all matching subscribers.
-     *
-     * Returns true if the event was accepted into the buffer. Returns false — and
-     * emits a warning to stderr — when the 64-event buffer is full and the event
-     * must be dropped.
-     *
-     * @param event the event instance to broadcast.
-     * @return true if the event was emitted successfully, false if the buffer was full.
-     */
-    fun <E : Any> publish(event: E): Boolean {
-        val emitted = events.tryEmit(event)
-        if (!emitted) {
-            System.err.println(
-                "[EventBus] WARNING: event buffer full (capacity=64); dropped event of type " +
-                    "${event::class.simpleName}. Ensure subscribers are consuming events promptly.",
-            )
+    /** Ends this subscription. Later calls do nothing. */
+    fun cancel() {
+        if (cancelled.compareAndSet(false, true)) onCancel()
+    }
+}
+
+/**
+ * A typed publish/subscribe bus. It is safe to use from multiple threads.
+ *
+ * Every subscriber has its own queue: it receives events in publish order, and a slow
+ * subscriber neither delays the others nor causes events to be dropped. The queues are
+ * unbounded, so a subscriber that never keeps up holds on to memory.
+ *
+ * @param dispatcher where handlers passed to [subscribe] run.
+ * @param onHandlerError receives anything a handler throws. By default it is written to
+ * the console log.
+ */
+class EventBus(
+    private val dispatcher: CoroutineContext = Dispatchers.Default,
+    private val onHandlerError: (error: Throwable, event: Any) -> Unit = ::logHandlerError,
+) {
+    private class Subscriber(val type: KClass<*>) {
+        val queue = Channel<Any>(Channel.UNLIMITED)
+
+        @Volatile var active = true
+    }
+
+    private val lock = Any()
+    private val subscribers = LinkedHashSet<Subscriber>()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    /** Queues [event] for every current subscriber whose type matches. Never blocks. */
+    fun <E : Any> publish(event: E) {
+        synchronized(lock) {
+            for (subscriber in subscribers) {
+                if (subscriber.type.isInstance(event)) subscriber.queue.trySend(event)
+            }
         }
-        return emitted
     }
 
     /**
-     * Subscribes to events of type [E] using a reified type parameter.
+     * Calls [handler] for each event of [eventType] published from now on, one at a time.
      *
-     * @return a [Flow] that emits only events of type [E].
-     */
-    inline fun <reified E : Any> subscribe(): Flow<E> = subscribe(E::class)
-
-    /**
-     * Subscribes to events of the given [eventType].
-     *
-     * @param eventType the [KClass] of events to receive.
-     * @return a [Flow] that emits only events matching [eventType].
+     * After [SubscriptionToken.cancel] no further event is delivered; a handler that is
+     * already running is left to finish.
      */
     @Suppress("UNCHECKED_CAST")
-    fun <E : Any> subscribe(eventType: KClass<E>): Flow<E> =
-        events.asSharedFlow()
-            .filter { eventType.isInstance(it) }
-            .map { it as E }
+    fun <E : Any> subscribe(
+        eventType: KClass<E>,
+        handler: suspend (E) -> Unit,
+    ): SubscriptionToken {
+        val subscriber = add(eventType)
+        scope.launch {
+            for (event in subscriber.queue) {
+                if (!subscriber.active) break
+                try {
+                    handler(event as E)
+                } catch (error: Throwable) {
+                    if (error is CancellationException) ensureActive()
+                    runCatching { onHandlerError(error, event) }
+                }
+            }
+        }
+        return SubscriptionToken { remove(subscriber) }
+    }
+
+    /** Reified form of [subscribe]. */
+    inline fun <reified E : Any> subscribe(noinline handler: suspend (E) -> Unit): SubscriptionToken =
+        subscribe(E::class, handler)
+
+    /**
+     * The events of [eventType] as a [Flow]. Each collection is its own subscription: it
+     * starts when collection starts and ends when the collector is cancelled.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun <E : Any> events(eventType: KClass<E>): Flow<E> =
+        flow {
+            val subscriber = add(eventType)
+            try {
+                for (event in subscriber.queue) emit(event as E)
+            } finally {
+                remove(subscriber)
+            }
+        }
+
+    /** Reified form of [events]. */
+    inline fun <reified E : Any> events(): Flow<E> = events(E::class)
+
+    private fun add(type: KClass<*>): Subscriber {
+        val subscriber = Subscriber(type)
+        synchronized(lock) { subscribers.add(subscriber) }
+        return subscriber
+    }
+
+    private fun remove(subscriber: Subscriber) {
+        subscriber.active = false
+        synchronized(lock) { subscribers.remove(subscriber) }
+        subscriber.queue.cancel()
+    }
+}
+
+private fun logHandlerError(
+    error: Throwable,
+    event: Any,
+) {
+    ConsoleLogDestination().write(
+        LogLevel.ERROR,
+        "EventBus handler failed for ${event::class.simpleName}",
+        emptyMap(),
+        SyzygyTimestamp.now(),
+        error,
+    )
 }

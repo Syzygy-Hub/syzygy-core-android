@@ -6,40 +6,19 @@ import com.syzygyhub.foundation.contracts.logging.LoggerProtocol
 import com.syzygyhub.foundation.primitives.time.SyzygyTimestamp
 import java.util.concurrent.CopyOnWriteArrayList
 
-// TODO(Foundation-future): verbose level not yet available in Foundation — add when Foundation ships it
-
-/**
- * Core-internal severity level that extends Foundation with [VERBOSE].
- *
- * Not part of the public API; consumers use Foundation's [LogLevel]
- * (imported above).  Retained here so internal code that distinguishes
- * the verbose tier can remain until Foundation adds LogLevel.verbose parity. See TODO(Foundation-future).
- */
-internal enum class CoreLogLevel {
-    VERBOSE,
-    DEBUG,
-    INFO,
-    WARNING,
-    ERROR,
-    CRITICAL,
-}
-
 /**
  * A destination that receives formatted log messages with metadata.
  */
 interface LogDestination {
     /**
-     * Writes a log [message] at the given [level] with optional [metadata],
-     * [timestamp], and [error].
-     *
-     * The [timestamp] and [error] parameters are optional and default to null for
-     * backward compatibility with existing implementations that do not use them.
+     * Writes a log [message] at the given [level] with [metadata], the [timestamp] of the
+     * entry, and an optional [error].
      */
     fun write(
         level: LogLevel,
         message: String,
         metadata: Map<String, String>,
-        timestamp: SyzygyTimestamp? = null,
+        timestamp: SyzygyTimestamp,
         error: Throwable? = null,
     )
 }
@@ -52,12 +31,11 @@ class ConsoleLogDestination : LogDestination {
         level: LogLevel,
         message: String,
         metadata: Map<String, String>,
-        timestamp: SyzygyTimestamp?,
+        timestamp: SyzygyTimestamp,
         error: Throwable?,
     ) {
-        val ts = if (timestamp != null) " @${timestamp.millisecondsSinceEpoch}" else ""
         val meta = if (metadata.isEmpty()) "" else " $metadata"
-        println("[${level.name}]$ts $message$meta")
+        println("[${level.name}] @${timestamp.millisecondsSinceEpoch} $message$meta")
         if (error != null) {
             println("[${level.name}] Exception: ${error.message}")
             error.printStackTrace(System.out)
@@ -94,14 +72,15 @@ class Logger : LoggerProtocol {
     }
 
     /**
-     * Logs a [message] at the given [level] with optional [metadata], [timestamp],
-     * and [error]. The message is forwarded to all destinations whose minimum level is met.
+     * Logs a [message] at the given [level] with optional [metadata] and [error]. The
+     * entry is forwarded to all destinations whose minimum level is met. The [timestamp]
+     * is the time of this call unless you pass one.
      */
     fun log(
         level: LogLevel,
         message: String,
         metadata: Map<String, String> = emptyMap(),
-        timestamp: SyzygyTimestamp? = null,
+        timestamp: SyzygyTimestamp = SyzygyTimestamp.now(),
         error: Throwable? = null,
     ) {
         for (entry in destinations) {

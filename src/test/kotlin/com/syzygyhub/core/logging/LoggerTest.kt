@@ -4,9 +4,10 @@ import com.syzygyhub.foundation.contracts.logging.LogEntry
 import com.syzygyhub.foundation.contracts.logging.LogLevel
 import com.syzygyhub.foundation.contracts.logging.LoggerProtocol
 import com.syzygyhub.foundation.primitives.time.SyzygyTimestamp
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -15,7 +16,7 @@ class LoggerTest {
         val level: LogLevel,
         val message: String,
         val metadata: Map<String, String>,
-        val timestamp: SyzygyTimestamp?,
+        val timestamp: SyzygyTimestamp,
         val error: Throwable?,
     )
 
@@ -30,19 +31,11 @@ class LoggerTest {
             level: LogLevel,
             message: String,
             metadata: Map<String, String>,
-            timestamp: SyzygyTimestamp?,
+            timestamp: SyzygyTimestamp,
             error: Throwable?,
         ) {
             writes.add(CapturedWrite(level, message, metadata, timestamp, error))
         }
-    }
-
-    @Test
-    fun `log level ordering`() {
-        // CoreLogLevel ordering includes the Core-only VERBOSE tier
-        assertTrue(CoreLogLevel.VERBOSE.ordinal < CoreLogLevel.CRITICAL.ordinal)
-        // Foundation LogLevel ordering (public type, no VERBOSE)
-        assertTrue(LogLevel.DEBUG.ordinal < LogLevel.ERROR.ordinal)
     }
 
     @Test
@@ -73,19 +66,6 @@ class LoggerTest {
         logger.addDestination(dest)
         logger.log(LogLevel.INFO, "msg", mapOf("key" to "value"))
         assertEquals(mapOf("key" to "value"), dest.messages[0].third)
-    }
-
-    @Test
-    fun `console destination does not throw`() {
-        val dest = ConsoleLogDestination()
-        dest.write(LogLevel.INFO, "test", emptyMap())
-    }
-
-    @Test
-    fun `Logger implements LoggerProtocol`() {
-        // Compile-time conformance check: Logger must be assignable to LoggerProtocol
-        val logger = Logger()
-        assertIs<LoggerProtocol>(logger)
     }
 
     @Test
@@ -179,55 +159,34 @@ class LoggerTest {
         assertEquals("boom", dest.writes.single().error!!.message)
     }
 
-    // -------------------------------------------------------------------------
-    // ConsoleLogDestination — timestamp and error parameter tests
-    // -------------------------------------------------------------------------
-
     @Test
-    fun `ConsoleLogDestination includes timestamp in output`() {
-        val output = StringBuilder()
-        val dest =
-            object : LogDestination {
-                override fun write(
-                    level: LogLevel,
-                    message: String,
-                    metadata: Map<String, String>,
-                    timestamp: SyzygyTimestamp?,
-                    error: Throwable?,
-                ) {
-                    val ts = if (timestamp != null) " @${timestamp.millisecondsSinceEpoch}" else ""
-                    output.append("[${level.name}]$ts $message")
-                }
-            }
-        val logger = Logger()
-        logger.addDestination(dest)
-        val ts = SyzygyTimestamp(99_000L)
-        logger.log(LogLevel.INFO, "timestamped", timestamp = ts)
-        assertTrue(output.contains("@99000"), "Expected timestamp '@99000' in output: $output")
+    fun `entries are timestamped when no timestamp is given`() {
+        val dest = TestDestination()
+        val logger = Logger().also { it.addDestination(dest) }
+        val before = SyzygyTimestamp.now()
+        logger.log(LogLevel.INFO, "now")
+        val timestamp = dest.writes.single().timestamp
+        assertTrue(timestamp >= before && timestamp <= SyzygyTimestamp.now())
     }
 
     @Test
-    fun `ConsoleLogDestination includes error message in output`() {
-        val output = StringBuilder()
-        val dest =
-            object : LogDestination {
-                override fun write(
-                    level: LogLevel,
-                    message: String,
-                    metadata: Map<String, String>,
-                    timestamp: SyzygyTimestamp?,
-                    error: Throwable?,
-                ) {
-                    output.append("[${level.name}] $message")
-                    if (error != null) {
-                        output.append(" Exception: ${error.message}")
-                    }
-                }
-            }
-        val logger = Logger()
-        logger.addDestination(dest)
-        val ex = RuntimeException("disk full")
-        logger.log(LogLevel.ERROR, "write failed", error = ex)
-        assertTrue(output.contains("disk full"), "Expected error message 'disk full' in output: $output")
+    fun `console destination prints level, timestamp, message, metadata and error`() {
+        val original = System.out
+        val output = ByteArrayOutputStream()
+        System.setOut(PrintStream(output))
+        try {
+            ConsoleLogDestination().write(
+                LogLevel.ERROR,
+                "write failed",
+                mapOf("disk" to "a"),
+                SyzygyTimestamp(99_000L),
+                RuntimeException("disk full"),
+            )
+        } finally {
+            System.setOut(original)
+        }
+        val text = output.toString()
+        assertTrue(text.startsWith("[ERROR] @99000 write failed {disk=a}"), text)
+        assertTrue(text.contains("disk full"), text)
     }
 }
