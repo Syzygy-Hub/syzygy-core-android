@@ -1,5 +1,8 @@
 package com.syzygyhub.core.di
 
+import com.syzygyhub.core.errors.ContainerException
+import com.syzygyhub.core.errors.circularDependencyCode
+import com.syzygyhub.core.errors.notRegisteredCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -81,7 +84,7 @@ class Container(private val parent: Container? = null) {
             owner = owner.parent
         }
         if (owner == null || registration == null) {
-            throw IllegalStateException("No registration found for ${type.simpleName}")
+            throw ContainerException("No registration found for ${type.simpleName}", notRegisteredCode)
         }
         val typed = registration as Registration<T>
         return when (typed.lifetime) {
@@ -178,7 +181,8 @@ class Container(private val parent: Container? = null) {
         type: KClass<*>,
     ): IllegalStateException {
         val path = (frames.map { it.type } + type).joinToString(" -> ") { it.simpleName.toString() }
-        return IllegalStateException("Circular dependency detected for ${type.simpleName}: $path")
+        val message = "Circular dependency detected for ${type.simpleName}: $path"
+        return ContainerException(message, circularDependencyCode)
     }
 
     /**

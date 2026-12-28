@@ -1,5 +1,7 @@
 package com.syzygyhub.core.scheduling
 
+import com.syzygyhub.foundation.primitives.time.SyzygyTimestamp
+import com.syzygyhub.foundation.primitives.time.TimeProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -31,18 +33,43 @@ interface Scheduler {
 }
 
 /**
+ * Waits [delayMs]. With a [timeProvider], also waits until that clock has moved [delayMs] on
+ * from [start]; it is checked each time the coroutine delay ends.
+ */
+private suspend fun delayOn(
+    timeProvider: TimeProvider?,
+    start: SyzygyTimestamp?,
+    delayMs: Long,
+) {
+    var remaining = delayMs
+    do {
+        delay(remaining)
+        if (timeProvider == null || start == null) return
+        remaining = delayMs - (timeProvider.now().millisecondsSinceEpoch - start.millisecondsSinceEpoch)
+    } while (remaining > 0)
+}
+
+/**
  * [Scheduler] implementation backed by Kotlin coroutines.
  *
  * @param scope the [CoroutineScope] in which tasks are launched.
  */
 class CoroutineScheduler(private val scope: CoroutineScope) : Scheduler {
+    private var timeProvider: TimeProvider? = null
+
+    /** A scheduler whose tasks run once [timeProvider] shows that their delay has passed. */
+    constructor(scope: CoroutineScope, timeProvider: TimeProvider) : this(scope) {
+        this.timeProvider = timeProvider
+    }
+
     override fun schedule(
         delayMs: Long,
         action: suspend () -> Unit,
     ): CancellableTask {
+        val start = timeProvider?.now()
         val job =
             scope.launch {
-                delay(delayMs)
+                delayOn(timeProvider, start, delayMs)
                 action()
             }
         return JobCancellableTask(job)
@@ -67,6 +94,12 @@ class Debouncer(
     private val scope: CoroutineScope,
 ) {
     private var job: Job? = null
+    private var timeProvider: TimeProvider? = null
+
+    /** A debouncer that measures its window on [timeProvider]. */
+    constructor(delayMs: Long, scope: CoroutineScope, timeProvider: TimeProvider) : this(delayMs, scope) {
+        this.timeProvider = timeProvider
+    }
 
     /**
      * Schedules [action] to run after [delayMs], cancelling any previously scheduled action.
@@ -74,9 +107,10 @@ class Debouncer(
     fun debounce(action: suspend () -> Unit) {
         synchronized(this) {
             job?.cancel()
+            val start = timeProvider?.now()
             job =
                 scope.launch {
-                    delay(delayMs)
+                    delayOn(timeProvider, start, delayMs)
                     action()
                 }
         }
@@ -108,6 +142,10 @@ class Throttler(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private var lastAccepted: Long? = null
+
+    /** A throttler that measures its interval on [timeProvider]. */
+    constructor(intervalMs: Long, scope: CoroutineScope, timeProvider: TimeProvider) :
+        this(intervalMs, scope, { timeProvider.now().millisecondsSinceEpoch })
 
     /**
      * Runs [action] unless the previous accepted call was less than [intervalMs] ago.

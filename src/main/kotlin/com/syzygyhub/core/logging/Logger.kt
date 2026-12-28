@@ -3,7 +3,9 @@ package com.syzygyhub.core.logging
 import com.syzygyhub.foundation.contracts.logging.LogEntry
 import com.syzygyhub.foundation.contracts.logging.LogLevel
 import com.syzygyhub.foundation.contracts.logging.LoggerProtocol
+import com.syzygyhub.foundation.primitives.time.SystemTimeProvider
 import com.syzygyhub.foundation.primitives.time.SyzygyTimestamp
+import com.syzygyhub.foundation.primitives.time.TimeProvider
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -51,8 +53,10 @@ class ConsoleLogDestination : LogDestination {
  * supplied wherever a Foundation-typed logger is expected.  Because [LogLevel]
  * is now Foundation's type directly, no level translation is required when
  * receiving entries via [LoggerProtocol.log].
+ *
+ * @param timeProvider the clock that stamps entries made without a timestamp.
  */
-class Logger : LoggerProtocol {
+class Logger(private val timeProvider: TimeProvider = SystemTimeProvider()) : LoggerProtocol {
     private data class DestinationEntry(
         val destination: LogDestination,
         val minLevel: LogLevel,
@@ -74,13 +78,13 @@ class Logger : LoggerProtocol {
     /**
      * Logs a [message] at the given [level] with optional [metadata] and [error]. The
      * entry is forwarded to all destinations whose minimum level is met. The [timestamp]
-     * is the time of this call unless you pass one.
+     * is read from the logger's clock unless you pass one.
      */
     fun log(
         level: LogLevel,
         message: String,
         metadata: Map<String, String> = emptyMap(),
-        timestamp: SyzygyTimestamp = SyzygyTimestamp.now(),
+        timestamp: SyzygyTimestamp = timeProvider.now(),
         error: Throwable? = null,
     ) {
         for (entry in destinations) {
@@ -89,6 +93,35 @@ class Logger : LoggerProtocol {
             }
         }
     }
+
+    // The LoggerProtocol shortcuts stamp entries with system time; these use the logger's clock.
+
+    override fun debug(
+        message: String,
+        metadata: Map<String, String>,
+    ) = log(LogLevel.DEBUG, message, metadata)
+
+    override fun info(
+        message: String,
+        metadata: Map<String, String>,
+    ) = log(LogLevel.INFO, message, metadata)
+
+    override fun warning(
+        message: String,
+        metadata: Map<String, String>,
+    ) = log(LogLevel.WARNING, message, metadata)
+
+    override fun error(
+        message: String,
+        error: Throwable?,
+        metadata: Map<String, String>,
+    ) = log(LogLevel.ERROR, message, metadata, error = error)
+
+    override fun critical(
+        message: String,
+        error: Throwable?,
+        metadata: Map<String, String>,
+    ) = log(LogLevel.CRITICAL, message, metadata, error = error)
 
     // -------------------------------------------------------------------------
     // LoggerProtocol implementation

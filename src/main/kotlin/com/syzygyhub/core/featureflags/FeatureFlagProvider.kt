@@ -1,5 +1,6 @@
 package com.syzygyhub.core.featureflags
 
+import com.syzygyhub.core.errors.TypeMismatchException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
 import kotlin.reflect.typeOf
@@ -87,7 +88,7 @@ class InMemoryFeatureFlagProvider : FeatureFlagProvider {
         if (!fits) {
             val expected = "${flag.type.simpleName}${if (flag.isNullable) "?" else ""}"
             val actual = value?.let { it::class.simpleName } ?: "null"
-            throw ClassCastException("Feature flag '${flag.key}' expects $expected but the stored value is $actual")
+            throw TypeMismatchException("Feature flag '${flag.key}' expects $expected but the stored value is $actual")
         }
         return value as T
     }

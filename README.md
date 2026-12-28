@@ -1,4 +1,4 @@
-[![Android](https://img.shields.io/badge/Android-Kotlin-7F77DD?style=flat)](https://developer.android.com/) [![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white&style=flat)](https://kotlinlang.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-core-android/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.5.0-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
+[![Android](https://img.shields.io/badge/Android-Kotlin-7F77DD?style=flat)](https://developer.android.com/) [![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white&style=flat)](https://kotlinlang.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-core-android/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.5.7-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Syzygy-Hub/.github/main/brand/assets/banners/syzygy-banner-dark-1200.png">
@@ -27,6 +27,8 @@ Core infrastructure modules for the Syzygy Android ecosystem — dependency inje
 | `scheduling` | `CoroutineScheduler`, `Debouncer`, `Throttler` |
 | `version` | `CoreVersion.current` |
 
+What Core throws is still a `ClassCastException` or `IllegalStateException`, and is also a Foundation `SyzygyError` with a `code`. `Logger`, `CoroutineScheduler`, `Debouncer` and `Throttler` accept a Foundation `TimeProvider`.
+
 The `lifecycle-android` artifact connects `AppLifecycleTracker` to the Android process lifecycle.
 
 ---
@@ -50,14 +52,14 @@ Then add what you need:
 ```kotlin
 dependencies {
     // Core only: plain Kotlin/JVM, also usable from Android
-    implementation("com.github.Syzygy-Hub.syzygy-core-android:syzygy-core-android:3.5.0")
+    implementation("com.github.Syzygy-Hub.syzygy-core-android:syzygy-core-android:3.5.7")
 
     // Android only: process lifecycle support (brings Core with it)
-    implementation("com.github.Syzygy-Hub.syzygy-core-android:lifecycle-android:3.5.0")
+    implementation("com.github.Syzygy-Hub.syzygy-core-android:lifecycle-android:3.5.7")
 }
 ```
 
-`com.github.Syzygy-Hub:syzygy-core-android:3.5.0` pulls in both artifacts, so it works in Android modules only.
+`com.github.Syzygy-Hub:syzygy-core-android:3.5.7` pulls in both artifacts, so it works in Android modules only.
 
 ---
 

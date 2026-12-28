@@ -1,5 +1,6 @@
 package com.syzygyhub.core.configuration
 
+import com.syzygyhub.core.errors.TypeMismatchException
 import com.syzygyhub.foundation.sharedtypes.SyzygyEnvironment
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
@@ -64,7 +65,7 @@ class ConfigRegistry(initialEnvironment: SyzygyEnvironment = SyzygyEnvironment.P
         if (!fits) {
             val expected = "${key.type.simpleName}${if (key.isNullable) "?" else ""}"
             val actual = value?.let { it::class.simpleName } ?: "null"
-            throw ClassCastException("Config key '${key.name}' expects $expected but the stored value is $actual")
+            throw TypeMismatchException("Config key '${key.name}' expects $expected but the stored value is $actual")
         }
         return value as T
     }
