@@ -7,12 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.5.7] - 2026-12-28
+## [3.5.7] - 2026-12-29
 
 ### Added
 - Errors Core throws are also Foundation `SyzygyError`s: `type_mismatch`, `not_registered` and `circular_dependency`. Their exception types and messages are unchanged
 - `Logger`, `CoroutineScheduler`, `Debouncer` and `Throttler` accept a Foundation `TimeProvider`
 - A test that deep link parsing of very long input stays fast
+
+### Changed
+- With an app-supplied `TimeProvider`, `CoroutineScheduler`, `Debouncer` and `Throttler` follow that clock: it is read every 10 ms while something is waiting
+- `Throttler` also runs a call when its clock has moved back since the last run
 
 ## [3.5.0] - 2026-12-25
 

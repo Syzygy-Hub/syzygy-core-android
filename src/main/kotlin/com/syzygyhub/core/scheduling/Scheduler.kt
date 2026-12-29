@@ -32,21 +32,27 @@ interface Scheduler {
     ): CancellableTask
 }
 
+/** How often, in milliseconds, an app-supplied clock is read while something is waiting for it. */
+private const val CLOCK_POLL_MS = 10L
+
 /**
- * Waits [delayMs]. With a [timeProvider], also waits until that clock has moved [delayMs] on
- * from [start]; it is checked each time the coroutine delay ends.
+ * Waits [delayMs]. With a [timeProvider], waits instead until that clock has moved [delayMs] on
+ * from [start], reading it every [CLOCK_POLL_MS].
  */
 private suspend fun delayOn(
     timeProvider: TimeProvider?,
     start: SyzygyTimestamp?,
     delayMs: Long,
 ) {
-    var remaining = delayMs
+    if (timeProvider == null || start == null) {
+        delay(delayMs)
+        return
+    }
     do {
-        delay(remaining)
-        if (timeProvider == null || start == null) return
-        remaining = delayMs - (timeProvider.now().millisecondsSinceEpoch - start.millisecondsSinceEpoch)
-    } while (remaining > 0)
+        val remaining = delayMs - (timeProvider.now().millisecondsSinceEpoch - start.millisecondsSinceEpoch)
+        // A delay of zero or less still suspends nothing, so a due task runs at once.
+        delay(remaining.coerceAtMost(CLOCK_POLL_MS))
+    } while (timeProvider.now().millisecondsSinceEpoch - start.millisecondsSinceEpoch < delayMs)
 }
 
 /**
@@ -127,7 +133,8 @@ class Debouncer(
 
 /**
  * Leading-edge throttle: a call runs its action at once, and further calls within
- * [intervalMs] of it are dropped. Dropped calls are never queued or run later.
+ * [intervalMs] of it are dropped, unless the clock has moved back since. Dropped calls
+ * are never queued or run later.
  * It is safe to call from multiple threads.
  *
  * @param intervalMs the minimum interval between accepted calls in milliseconds.
@@ -148,14 +155,15 @@ class Throttler(
         this(intervalMs, scope, { timeProvider.now().millisecondsSinceEpoch })
 
     /**
-     * Runs [action] unless the previous accepted call was less than [intervalMs] ago.
+     * Runs [action] unless the previous accepted call was less than [intervalMs] ago on the clock.
+     * A clock that has moved back since then does not block the call.
      * The interval is measured from when calls are made, not from when actions finish.
      */
     fun throttle(action: suspend () -> Unit) {
         synchronized(this) {
             val now = clock()
             val last = lastAccepted
-            if (last != null && now - last < intervalMs) return
+            if (last != null && now >= last && now - last < intervalMs) return
             lastAccepted = now
         }
         scope.launch { action() }

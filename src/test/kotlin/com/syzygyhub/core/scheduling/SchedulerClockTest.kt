@@ -55,4 +55,36 @@ class SchedulerClockTest {
 
             assertEquals(2, runs)
         }
+
+    @Test
+    fun `moving the clock forward runs what is due within 10 ms`() =
+        runTest {
+            var scheduled = 0
+            var debounced = 0
+            CoroutineScheduler(this, clock).schedule(60_000) { scheduled++ }
+            Debouncer(60_000, this, clock).debounce { debounced++ }
+            advanceTimeBy(25)
+
+            clock.millis = 60_000
+            advanceTimeBy(11)
+
+            assertEquals(1, scheduled)
+            assertEquals(1, debounced)
+        }
+
+    @Test
+    fun `a throttler runs again when the clock has moved back`() =
+        runTest {
+            var runs = 0
+            val throttler = Throttler(100, this, clock)
+            clock.millis = 1_000
+            throttler.throttle { runs++ }
+
+            clock.millis = 500
+            throttler.throttle { runs++ }
+            throttler.throttle { runs++ }
+            runCurrent()
+
+            assertEquals(2, runs)
+        }
 }
