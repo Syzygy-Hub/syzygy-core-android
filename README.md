@@ -33,7 +33,7 @@ Part of the Syzygy cross-platform mobile ecosystem. See the [ecosystem architect
 
 | Package | Version | Used by |
 |---|---|---|
-| [syzygy-foundation-android](https://github.com/Syzygy-Hub/syzygy-foundation-android) | 3.5.0 | Core: contracts, primitives and shared types |
+| [syzygy-foundation-android](https://github.com/Syzygy-Hub/syzygy-foundation-android) | 3.5.7 | Core: contracts, primitives and shared types |
 | kotlinx-coroutines-core | 1.9.0 | Core: `Flow`, `StateFlow` and coroutines |
 | androidx.lifecycle:lifecycle-process | 2.9.4 | `lifecycle-android` only |
 

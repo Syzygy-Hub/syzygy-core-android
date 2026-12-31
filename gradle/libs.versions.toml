@@ -5,7 +5,7 @@ coroutines = "1.9.0"
 junitJupiter = "5.10.2"
 ktlint = "12.1.2"
 ktlintCli = "1.0.1"
-syzygyFoundation = "3.5.0"
+syzygyFoundation = "3.5.7"
 androidxLifecycle = "2.9.4"
 
 [libraries]
