@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A test that deep link parsing of very long input stays fast
 
 ### Changed
+- Built with Kotlin 2.4.21; apps on Kotlin 2.2 or later still compile
 - With an app-supplied `TimeProvider`, `CoroutineScheduler`, `Debouncer` and `Throttler` follow that clock: it is read every 10 ms while something is waiting
 - `Throttler` also runs a call when its clock has moved back since the last run
 
