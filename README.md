@@ -1,4 +1,4 @@
-[![Android](https://img.shields.io/badge/Android-Kotlin-7F77DD?style=flat)](https://developer.android.com/) [![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white&style=flat)](https://kotlinlang.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-core-android/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.5.0-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
+[![Android](https://img.shields.io/badge/Android-Kotlin-7F77DD?style=flat)](https://developer.android.com/) [![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7F52FF?logo=kotlin&logoColor=white&style=flat)](https://kotlinlang.org) [![CI](https://img.shields.io/github/actions/workflow/status/Syzygy-Hub/syzygy-core-android/ci.yml?label=ci&style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/actions/workflows/ci.yml) [![Version](https://img.shields.io/badge/version-3.5.7-D85A30?style=flat)](https://github.com/Syzygy-Hub/syzygy-core-android/releases) [![License](https://img.shields.io/badge/License-MIT-green?style=flat)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Syzygy-Hub/.github/main/brand/assets/banners/syzygy-banner-dark-1200.png">
@@ -9,27 +9,33 @@
 
 Core infrastructure modules for the Syzygy Android ecosystem — dependency injection, state management, event bus, logging, feature flags, navigation, validation, configuration, app lifecycle, and scheduling.
 
----
+## About
 
-## Modules
+syzygy-core-android is the infrastructure layer for Syzygy Android apps: dependency injection, state, events, logging, feature flags, navigation, validation, configuration, lifecycle tracking and scheduling. It builds on Foundation's contracts and depends on no other Syzygy layer. Use the modules you need; each one is plain in-memory code that you can construct and test on its own.
 
-| Package | What it has |
-|---|---|
-| `di` | `Container`: singleton, transient and scoped lifetimes, child containers, cycle detection |
-| `state` | `StateStore`: reducer-driven state exposed as `StateFlow`, with selectors |
-| `eventbus` | `EventBus`: typed publish/subscribe with per-subscriber ordered delivery |
-| `logging` | `Logger`, `LogDestination`, `ConsoleLogDestination` |
-| `featureflags` | `FeatureFlag`, `InMemoryFeatureFlagProvider` with overrides |
-| `navigation` | `Router` with route guards, `DeepLinkParser` |
-| `validation` | Field validators and `ValidationPipeline` |
-| `configuration` | `ConfigRegistry`: typed keys with per-environment values |
-| `lifecycle` | `AppLifecycleTracker` and observers |
-| `scheduling` | `CoroutineScheduler`, `Debouncer`, `Throttler` |
-| `version` | `CoreVersion.current` |
+### Ecosystem
 
-The `lifecycle-android` artifact connects `AppLifecycleTracker` to the Android process lifecycle.
+Part of the Syzygy cross-platform mobile ecosystem. See the [ecosystem architecture](https://github.com/Syzygy-Hub/.github/blob/main/engineering/architecture/syzygy-ecosystem.md).
 
----
+## Platforms
+
+| Platform | Min Version | Package Manager | Status |
+|---|---|---|---|
+| Android | Library: JVM 17; `lifecycle-android`: API 29+ | JitPack | ✅ Supported |
+
+## Requirements
+
+- JDK 17+
+- Kotlin 2.2+
+- `lifecycle-android`: Android API 29+ (`minSdk`)
+
+### Dependencies
+
+| Package | Version | Used by |
+|---|---|---|
+| [syzygy-foundation-android](https://github.com/Syzygy-Hub/syzygy-foundation-android) | 3.5.7 | Core: contracts, primitives and shared types |
+| kotlinx-coroutines-core | 1.9.0 | Core: `Flow`, `StateFlow` and coroutines |
+| androidx.lifecycle:lifecycle-process | 2.9.4 | `lifecycle-android` only |
 
 ## Installation
 
@@ -50,16 +56,53 @@ Then add what you need:
 ```kotlin
 dependencies {
     // Core only: plain Kotlin/JVM, also usable from Android
-    implementation("com.github.Syzygy-Hub.syzygy-core-android:syzygy-core-android:3.5.0")
+    implementation("com.github.Syzygy-Hub.syzygy-core-android:syzygy-core-android:3.5.7")
 
     // Android only: process lifecycle support (brings Core with it)
-    implementation("com.github.Syzygy-Hub.syzygy-core-android:lifecycle-android:3.5.0")
+    implementation("com.github.Syzygy-Hub.syzygy-core-android:lifecycle-android:3.5.7")
 }
 ```
 
-`com.github.Syzygy-Hub:syzygy-core-android:3.5.0` pulls in both artifacts, so it works in Android modules only.
+`com.github.Syzygy-Hub:syzygy-core-android:3.5.7` pulls in both artifacts, so it works in Android modules only.
 
----
+## Architecture
+
+**Module structure:**
+
+- `syzygy-core-android` — plain Kotlin/JVM library; a package per module
+- `lifecycle-android` — Android library binding the lifecycle tracker to the process
+
+**Depends on:** syzygy-foundation-android
+
+**Used by:** apps, such as syzygy-base-android
+
+## Modules
+
+| Package | What it has |
+|---|---|
+| `di` | `Container`: singleton, transient and scoped lifetimes, child containers, cycle detection |
+| `state` | `StateStore`: reducer-driven state exposed as `StateFlow`, with selectors |
+| `eventbus` | `EventBus`: typed publish/subscribe with per-subscriber ordered delivery |
+| `logging` | `Logger`, `LogDestination`, `ConsoleLogDestination` |
+| `featureflags` | `FeatureFlag`, `InMemoryFeatureFlagProvider` with overrides |
+| `navigation` | `Router` with route guards, `DeepLinkParser` |
+| `validation` | Field validators and `ValidationPipeline` |
+| `configuration` | `ConfigRegistry`: typed keys with per-environment values |
+| `lifecycle` | `AppLifecycleTracker` and observers |
+| `scheduling` | `CoroutineScheduler`, `Debouncer`, `Throttler` |
+| `version` | `CoreVersion.current` |
+
+### Errors
+
+What Core throws is still a `ClassCastException` or `IllegalStateException`, and is also a Foundation `SyzygyError` with a `code` (`type_mismatch`, `not_registered` or `circular_dependency`).
+
+### Clock
+
+`Logger`, `CoroutineScheduler`, `Debouncer` and `Throttler` accept a Foundation `TimeProvider`; without one they use the system clock. With your own time provider, `CoroutineScheduler`, `Debouncer` and `Throttler` follow it: moving a manual clock forward runs what is due within about 10 ms of real time. A `Throttler` call runs when the interval has passed on the clock since the last run, or the clock has moved back.
+
+### After dispose
+
+As in 3.5.0, using something after `dispose` does not throw. A disposed `Container` has dropped its own instances and registrations, so `resolve` finds only what a parent has (otherwise `not_registered`), and you can register again. A disposed `StateStore` ignores `dispatch`, and its `select` flows complete. `EventBus` has no `dispose`; cancel its subscription tokens.
 
 ## Usage
 
@@ -141,7 +184,7 @@ fun navigation() {
 }
 ```
 
-In a custom scheme URL the authority is the first path segment, unless it is listed in `ignoredHosts`. `http` and `https` hosts, queries and fragments are dropped, and each segment is percent-decoded.
+In a custom scheme URL the authority is the first path segment, unless it is listed in `ignoredHosts`. `http` and `https` hosts, queries and fragments are dropped, and each segment is percent-decoded. Path parameters are written `:name`; registering a pattern with `{name}` throws `IllegalArgumentException`.
 
 ### Configuration and feature flags
 
@@ -216,6 +259,11 @@ fun scheduling(scope: CoroutineScope) {
 }
 ```
 
+## Platform Notes
+
+- Async pattern: coroutines; state is exposed as `StateFlow` and `Flow`
+- The core artifact is plain Kotlin/JVM; the `lifecycle-android` artifact connects `AppLifecycleTracker` to the Android process lifecycle
+
 ### Android process lifecycle
 
 ```kotlin
@@ -244,34 +292,27 @@ class App : Application() {
 
 When bound in `Application.onCreate` no activity is visible yet, so observers see `BACKGROUND` and then `ACTIVE`.
 
----
+## Contributing
 
-## Requirements
+Contributions are welcome. Please follow the [Syzygy engineering standards](https://github.com/Syzygy-Hub/.github/tree/main/engineering/standards) when submitting pull requests.
 
-- JDK 17+
-- Kotlin 2.2+
-- `lifecycle-android`: Android API 29+ (`minSdk`)
+### Development Setup
 
 Building this repository needs the Android SDK (`ANDROID_HOME`), for the `lifecycle-android` module.
 
----
+## Releases
 
-## Dependencies
+Releases follow a tag-based flow:
 
-| Package | Version | Used by |
-|---|---|---|
-| [syzygy-foundation-android](https://github.com/Syzygy-Hub/syzygy-foundation-android) | 3.5.0 | Core: contracts, primitives and shared types |
-| kotlinx-coroutines-core | 1.9.0 | Core: `Flow`, `StateFlow` and coroutines |
-| androidx.lifecycle:lifecycle-process | 2.9.4 | `lifecycle-android` only |
+1. Create a `release/X.X.X` branch
+2. Bump the version in `syzygy.yml`, `build.gradle.kts` (`syzygyVersion`) and the README badge and install lines, and update `CHANGELOG.md`
+3. Open a PR to `main` and wait for CI to pass
+4. Merge the PR
+5. Push the tag: `git tag X.X.X` and `git push origin X.X.X`
+6. CI validates the tag and creates the GitHub Release. JitPack builds from the tag.
 
----
-
-## Ecosystem
-
-This repo is part of the **Syzygy** cross-platform mobile ecosystem. See the [ecosystem architecture](https://github.com/Syzygy-Hub/.github/blob/main/engineering/architecture/syzygy-ecosystem.md) for how the layers fit together.
-
----
+See the [Syzygy Release Standard](https://github.com/Syzygy-Hub/.github/blob/main/engineering/standards/release-standard.md).
 
 ## License
 
-MIT © [Ayush Kumar Sethi](https://github.com/aks5686). See [LICENSE](LICENSE).
+MIT, [Ayush Kumar Sethi](https://github.com/aks5686). See [LICENSE](LICENSE).

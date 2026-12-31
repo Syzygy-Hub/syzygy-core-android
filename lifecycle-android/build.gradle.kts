@@ -8,7 +8,9 @@ version = rootProject.version
 
 android {
     namespace = "com.syzygyhub.core.lifecycle.android"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         minSdk = 29
@@ -28,6 +30,11 @@ android {
 
 kotlin {
     jvmToolchain(17)
+    coreLibrariesVersion = "2.2.10"
+    compilerOptions {
+        languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+        apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+    }
 }
 
 dependencies {

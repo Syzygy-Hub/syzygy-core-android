@@ -1,5 +1,7 @@
 package com.syzygyhub.core.scheduling
 
+import com.syzygyhub.foundation.primitives.time.SyzygyTimestamp
+import com.syzygyhub.foundation.primitives.time.TimeProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,19 +32,50 @@ interface Scheduler {
     ): CancellableTask
 }
 
+/** How often, in milliseconds, an app-supplied clock is read while something is waiting for it. */
+private const val CLOCK_POLL_MS = 10L
+
+/**
+ * Waits [delayMs]. With a [timeProvider], waits instead until that clock has moved [delayMs] on
+ * from [start], reading it every [CLOCK_POLL_MS].
+ */
+private suspend fun delayOn(
+    timeProvider: TimeProvider?,
+    start: SyzygyTimestamp?,
+    delayMs: Long,
+) {
+    if (timeProvider == null || start == null) {
+        delay(delayMs)
+        return
+    }
+    do {
+        val remaining = delayMs - (timeProvider.now().millisecondsSinceEpoch - start.millisecondsSinceEpoch)
+        // A delay of zero or less still suspends nothing, so a due task runs at once.
+        delay(remaining.coerceAtMost(CLOCK_POLL_MS))
+    } while (timeProvider.now().millisecondsSinceEpoch - start.millisecondsSinceEpoch < delayMs)
+}
+
 /**
  * [Scheduler] implementation backed by Kotlin coroutines.
  *
  * @param scope the [CoroutineScope] in which tasks are launched.
  */
 class CoroutineScheduler(private val scope: CoroutineScope) : Scheduler {
+    private var timeProvider: TimeProvider? = null
+
+    /** A scheduler whose tasks run once [timeProvider] shows that their delay has passed. */
+    constructor(scope: CoroutineScope, timeProvider: TimeProvider) : this(scope) {
+        this.timeProvider = timeProvider
+    }
+
     override fun schedule(
         delayMs: Long,
         action: suspend () -> Unit,
     ): CancellableTask {
+        val start = timeProvider?.now()
         val job =
             scope.launch {
-                delay(delayMs)
+                delayOn(timeProvider, start, delayMs)
                 action()
             }
         return JobCancellableTask(job)
@@ -67,6 +100,12 @@ class Debouncer(
     private val scope: CoroutineScope,
 ) {
     private var job: Job? = null
+    private var timeProvider: TimeProvider? = null
+
+    /** A debouncer that measures its window on [timeProvider]. */
+    constructor(delayMs: Long, scope: CoroutineScope, timeProvider: TimeProvider) : this(delayMs, scope) {
+        this.timeProvider = timeProvider
+    }
 
     /**
      * Schedules [action] to run after [delayMs], cancelling any previously scheduled action.
@@ -74,9 +113,10 @@ class Debouncer(
     fun debounce(action: suspend () -> Unit) {
         synchronized(this) {
             job?.cancel()
+            val start = timeProvider?.now()
             job =
                 scope.launch {
-                    delay(delayMs)
+                    delayOn(timeProvider, start, delayMs)
                     action()
                 }
         }
@@ -93,7 +133,8 @@ class Debouncer(
 
 /**
  * Leading-edge throttle: a call runs its action at once, and further calls within
- * [intervalMs] of it are dropped. Dropped calls are never queued or run later.
+ * [intervalMs] of it are dropped, unless the clock has moved back since. Dropped calls
+ * are never queued or run later.
  * It is safe to call from multiple threads.
  *
  * @param intervalMs the minimum interval between accepted calls in milliseconds.
@@ -109,15 +150,20 @@ class Throttler(
 ) {
     private var lastAccepted: Long? = null
 
+    /** A throttler that measures its interval on [timeProvider]. */
+    constructor(intervalMs: Long, scope: CoroutineScope, timeProvider: TimeProvider) :
+        this(intervalMs, scope, { timeProvider.now().millisecondsSinceEpoch })
+
     /**
-     * Runs [action] unless the previous accepted call was less than [intervalMs] ago.
+     * Runs [action] unless the previous accepted call was less than [intervalMs] ago on the clock.
+     * A clock that has moved back since then does not block the call.
      * The interval is measured from when calls are made, not from when actions finish.
      */
     fun throttle(action: suspend () -> Unit) {
         synchronized(this) {
             val now = clock()
             val last = lastAccepted
-            if (last != null && now - last < intervalMs) return
+            if (last != null && now >= last && now - last < intervalMs) return
             lastAccepted = now
         }
         scope.launch { action() }
